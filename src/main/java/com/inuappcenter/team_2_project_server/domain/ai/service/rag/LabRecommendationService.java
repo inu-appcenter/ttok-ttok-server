@@ -28,6 +28,7 @@ import java.util.stream.Collectors;
  * 0. (키워드 추천) 관심사 글로 후보 연구실을 찾고, 그 연구실들의 연구분야 카테고리를 키워드로 돌려준다. {@link #suggestKeywords}
  * 1. 관심사 글 + 고른 키워드로 검색 문장을 만들어 임베딩한다.
  * 2. 검색: 질문 벡터와 가까운 연구실 후보를 찾는다. (프로필 + 논문 유사도, {@link LabSearchDocumentRepository#findCandidates})
+ *    벡터 검색은 질문과 멀어도 항상 후보를 돌려주므로, 연구와 관계없는 입력이면 여기서 멈춘다. {@link #isResearchRelated}
  * 3. 선택: 후보들의 프로필과 관련 논문을 LLM에 주고, 질문에 맞는 연구실을 최대 3개 고르게 한다.
  * 4. LLM이 고른 id가 후보 안에 있는지 검증하고(없는 연구실을 지어내지 못하게), 연구실 정보는 DB에서 채운다.
  * <p>
@@ -51,6 +52,9 @@ public class LabRecommendationService {
     static final int KEYWORD_CANDIDATE_COUNT = 10;
     // 키워드 추천 최대 개수
     static final int MAX_KEYWORDS = 5;
+    // 연구와 관계없는 입력 판별: 1위 후보 점수가 이 값 이상이면 키워드에 안 걸려도 관련 있는 입력으로 본다.
+    // 평가셋 + 짧은 키워드 114개는 키워드 또는 이 점수로 모두 통과하고, 엉뚱한 입력 24개 중 21개가 걸러졌다 ("된장찌개" 0.239)
+    static final double MIN_RELEVANCE_SCORE = 0.30;
 
     private final LabSearchDocumentRepository labSearchDocumentRepository;
     private final LaboratoryRepository laboratoryRepository;
@@ -109,19 +113,23 @@ public class LabRecommendationService {
      * 1위 연구실 카테고리가 가장 앞에 오고, 여러 상위 연구실이 함께 가진 카테고리도 앞쪽에 남는다.
      * (가진 연구실 수만 세면 질문과 먼 하위 후보들이 공통으로 가진 카테고리가 앞에 오는 문제가 있었다. 평가셋에서 1위 키워드 적중 0.66 -> 0.85)
      * 실제 후보 연구실의 카테고리만 나오므로, 어떤 키워드를 골라도 추천할 연구실이 있다.
+     * 연구와 관계없는 입력이면 빈 목록을 돌려준다.
      */
     public LabKeywordSuggestionResponseDto suggestKeywords(String interest) {
-        String queryVector = embed(interest.strip());
+        String text = interest.strip();
+        String queryVector = embed(text);
 
-        List<Long> candidateIds = labSearchDocumentRepository
-                .findCandidates(queryVector, PROFILE_WEIGHT, PAPER_TOP_N, KEYWORD_CANDIDATE_COUNT).stream()
-                .map(LabCandidateRow::getLaboratoryId)
-                .toList();
-        if (candidateIds.isEmpty()) {
+        List<LabCandidateRow> candidates = labSearchDocumentRepository
+                .findCandidates(queryVector, PROFILE_WEIGHT, PAPER_TOP_N, KEYWORD_CANDIDATE_COUNT);
+        if (candidates.isEmpty()) {
             // 키워드는 없어도 직접 입력으로 진행할 수 있으므로 오류 대신 빈 목록
             log.warn("키워드 추천 후보 연구실이 없음. 검색 문서 인덱싱이 되어 있는지 확인 필요");
             return new LabKeywordSuggestionResponseDto(List.of());
         }
+        if (!isResearchRelated(text, candidates)) {
+            return new LabKeywordSuggestionResponseDto(List.of());
+        }
+        List<Long> candidateIds = candidates.stream().map(LabCandidateRow::getLaboratoryId).toList();
 
         Map<Long, Integer> rankOf = new HashMap<>();
         for (int rank = 0; rank < candidateIds.size(); rank++) {
@@ -150,15 +158,19 @@ public class LabRecommendationService {
         String queryVector = embed(toSearchText(request));
 
         // 2. 검색: 후보 연구실
-        List<Long> candidateIds = labSearchDocumentRepository
-                .findCandidates(queryVector, PROFILE_WEIGHT, PAPER_TOP_N, CANDIDATE_COUNT).stream()
-                .map(LabCandidateRow::getLaboratoryId)
-                .toList();
-        if (candidateIds.isEmpty()) {
+        List<LabCandidateRow> candidates = labSearchDocumentRepository
+                .findCandidates(queryVector, PROFILE_WEIGHT, PAPER_TOP_N, CANDIDATE_COUNT);
+        if (candidates.isEmpty()) {
             // 검색 문서가 아직 만들어지지 않은 상태 (인덱싱 전)
             log.error("연구실 추천 후보가 없음. 검색 문서 인덱싱이 되어 있는지 확인 필요");
             throw new MyException(ErrorCode.RECOMMENDATION_UNAVAILABLE);
         }
+        // 연구와 관계없는 입력이면 LLM을 부르지 않고 맞는 연구실 없음으로 응답
+        String relevanceText = request.interest() + " " + String.join(" ", request.keywords());
+        if (!isResearchRelated(relevanceText, candidates)) {
+            return new LabRecommendationResponseDto(true, List.of());
+        }
+        List<Long> candidateIds = candidates.stream().map(LabCandidateRow::getLaboratoryId).toList();
 
         // 3. 선택: LLM이 후보 중 최대 3개를 고른다. 실패하면 검색 순위 상위 3개로 대체 (추천 이유 없음)
         Map<Long, CandidateContext> contexts = loadContexts(queryVector, candidateIds);
@@ -187,6 +199,24 @@ public class LabRecommendationService {
                 .toList();
 
         return new LabRecommendationResponseDto(!fallback && items.isEmpty(), items);
+    }
+
+    /**
+     * 연구와 관계있는 입력인지: 1위 후보 점수가 기준 이상이거나, 입력에 우리 연구분야 키워드/카테고리가 들어 있으면 관계있다고 본다.
+     * 점수만으로는 짧은 정상 입력("나노" 0.234)과 엉뚱한 입력("된장찌개" 0.239)이 겹치고,
+     * 키워드만으로는 DB에 없는 표현("코로나 바이러스 감염")을 놓치므로 둘을 함께 쓴다.
+     * 점수로 통과하면 키워드는 조회하지 않는다.
+     */
+    private boolean isResearchRelated(String text, List<LabCandidateRow> candidates) {
+        Double topScore = candidates.getFirst().getScore();
+        if (topScore != null && topScore >= MIN_RELEVANCE_SCORE) {
+            return true;
+        }
+        boolean related = ResearchTermMatcher.matchesAny(text, labSearchDocumentRepository.findResearchTerms());
+        if (!related) {
+            log.info("연구와 관계없는 입력으로 판단 (topScore={})", topScore);
+        }
+        return related;
     }
 
     // 문장을 임베딩해 pgvector 문자열로. 실패하면 검색 자체를 할 수 없으므로 오류 응답

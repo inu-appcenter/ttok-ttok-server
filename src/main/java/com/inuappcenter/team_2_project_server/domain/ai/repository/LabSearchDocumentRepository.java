@@ -110,4 +110,12 @@ public interface LabSearchDocumentRepository extends JpaRepository<LabSearchDocu
             where lra.laboratory.id in :laboratoryIds
             """)
     List<LabCategoryRow> findCategoriesOfLaboratories(@Param("laboratoryIds") Collection<Long> laboratoryIds);
+
+    // 연구와 관계없는 입력 판별: 연구분야 키워드와 카테고리 이름 전체 (중복 제거)
+    @Query(nativeQuery = true, value = """
+            select area from research_area where area is not null
+            union
+            select category_name from research_area_category where category_name is not null
+            """)
+    List<String> findResearchTerms();
 }
