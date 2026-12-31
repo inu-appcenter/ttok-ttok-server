@@ -13,6 +13,10 @@ import com.inuappcenter.team_2_project_server.domain.ai.dto.row.PublicationSourc
 import com.inuappcenter.team_2_project_server.domain.ai.entity.LabSearchDocument;
 import com.inuappcenter.team_2_project_server.domain.ai.enums.SearchSourceType;
 import com.inuappcenter.team_2_project_server.domain.ai.repository.LabSearchDocumentRepository;
+import com.inuappcenter.team_2_project_server.domain.researchArea.entity.ResearchArea;
+import com.inuappcenter.team_2_project_server.domain.researchArea.entity.ResearchAreaCategory;
+import com.inuappcenter.team_2_project_server.domain.researchArea.repository.ResearchAreaCategoryRepository;
+import com.inuappcenter.team_2_project_server.domain.researchArea.repository.ResearchKeywordRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,6 +50,10 @@ class LabSearchDocumentRepositoryIntegrationTest {
     private ProfessorRepository professorRepository;
     @Autowired
     private PublicationRepository publicationRepository;
+    @Autowired
+    private ResearchKeywordRepository researchKeywordRepository;
+    @Autowired
+    private ResearchAreaCategoryRepository researchAreaCategoryRepository;
     private Laboratory profileOnlyLab;
     private Laboratory paperStrongLab;
     private Laboratory paperOnlyLab;
@@ -92,6 +100,8 @@ class LabSearchDocumentRepositoryIntegrationTest {
     void tearDown() {
         labSearchDocumentRepository.deleteAll();
         publicationRepository.deleteAll();
+        researchKeywordRepository.deleteAll();
+        researchAreaCategoryRepository.deleteAll();
         laboratoryRepository.deleteAll(laboratories);
         professorRepository.deleteAll(professors);
     }
@@ -158,6 +168,18 @@ class LabSearchDocumentRepositoryIntegrationTest {
 
         assertThat(sources).extracting(PublicationSourceRow::getId, PublicationSourceRow::getLaboratoryId, PublicationSourceRow::getTitle, PublicationSourceRow::getPlatform)
                 .containsExactly(org.assertj.core.groups.Tuple.tuple(linked.getId(), paperStrongLab.getId(), "연결된 논문", "IEEE"));
+    }
+
+    @Test
+    void research_terms_are_keywords_and_category_names_without_duplicates() {
+        ResearchAreaCategory energy = researchAreaCategoryRepository.save(ResearchAreaCategory.create("에너지"));
+        ResearchArea hydrogen = ResearchArea.create("수소에너지");
+        hydrogen.updateCategory(energy);
+        researchKeywordRepository.save(hydrogen);
+        // 카테고리와 같은 이름의 키워드는 한 번만 나온다
+        researchKeywordRepository.save(ResearchArea.create("에너지"));
+
+        assertThat(labSearchDocumentRepository.findResearchTerms()).containsExactlyInAnyOrder("에너지", "수소에너지");
     }
 
     private Laboratory laboratory(String labName) {

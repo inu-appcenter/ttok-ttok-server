@@ -28,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 class LabRecommendationServiceTest {
@@ -230,6 +231,68 @@ class LabRecommendationServiceTest {
                 .isInstanceOf(MyException.class)
                 .extracting(e -> ((MyException) e).getErrorCode())
                 .isEqualTo(ErrorCode.RECOMMENDATION_UNAVAILABLE);
+    }
+
+    // ===== 연구와 관계없는 입력 =====
+
+    @Test
+    void does_not_load_research_terms_when_top_score_is_high_enough() {
+        llmAnswers("{\"recommendations\": [{\"lab_id\": 1, \"reason\": \"이유1\"}]}");
+
+        labRecommendationService.recommend(QUESTION, List.of());
+        labRecommendationService.suggestKeywords(QUESTION);
+
+        verify(labSearchDocumentRepository, never()).findResearchTerms();
+    }
+
+    @Test
+    void suggests_no_keywords_for_input_unrelated_to_research() {
+        lowScoreSearchWithTerms();
+
+        LabKeywordSuggestionResponseDto response = labRecommendationService.suggestKeywords("된장찌개");
+
+        assertThat(response.keywords()).isEmpty();
+        verify(labSearchDocumentRepository, never()).findCategoriesOfLaboratories(anyCollection());
+    }
+
+    @Test
+    void suggests_keywords_for_low_score_input_containing_research_term() {
+        lowScoreSearchWithTerms();
+        given(labSearchDocumentRepository.findCategoriesOfLaboratories(anyCollection())).willReturn(List.of(category(1, "촉매")));
+
+        LabKeywordSuggestionResponseDto response = labRecommendationService.suggestKeywords(QUESTION);
+
+        assertThat(response.keywords()).containsExactly("촉매");
+    }
+
+    @Test
+    void no_match_without_calling_llm_for_input_unrelated_to_research() {
+        lowScoreSearchWithTerms();
+
+        LabRecommendationResponseDto response = labRecommendationService.recommend("된장찌개", List.of());
+
+        assertThat(response.noMatch()).isTrue();
+        assertThat(response.recommendations()).isEmpty();
+        verify(factChatClient, never()).chat(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void selected_keyword_makes_low_score_input_related() {
+        lowScoreSearchWithTerms();
+        llmAnswers("{\"recommendations\": [{\"lab_id\": 1, \"reason\": \"이유1\"}]}");
+
+        LabRecommendationResponseDto response = labRecommendationService.recommend("된장찌개", List.of("촉매"));
+
+        assertThat(response.noMatch()).isFalse();
+        assertThat(response.recommendations()).extracting(LabRecommendationResponseDto.Item::laboratoryId).containsExactly(1L);
+    }
+
+    // 1위 후보 점수가 기준(0.30)보다 낮아서 키워드로 판별해야 하는 상황
+    private void lowScoreSearchWithTerms() {
+        given(factChatClient.embed(anyString(), anyList())).willReturn(Optional.of(List.of(new float[]{0.5f, -0.25f})));
+        given(labSearchDocumentRepository.findCandidates(anyString(), anyDouble(), anyInt(), anyInt()))
+                .willReturn(List.of(new CandidateRow(1L, 0.25), new CandidateRow(2L, 0.2)));
+        given(labSearchDocumentRepository.findResearchTerms()).willReturn(List.of("수소에너지", "촉매"));
     }
 
     private void llmAnswers(String answer) {
