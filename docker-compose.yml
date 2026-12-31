@@ -15,6 +15,12 @@ services:
     volumes:
       # 앱 로그 파일(logging.file.name)을 호스트에 남겨 alloy가 읽게 한다
       - ./logs:/app/logs
+    # 컨테이너 로그(docker logs)가 디스크를 채우지 않도록 최대 100MB(20MB x 5개)로 제한
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     networks:
       - ttok-ttok-network
 
@@ -27,6 +33,12 @@ services:
     volumes:
       - ./infra/loki-config.yaml:/etc/loki/loki-config.yaml:ro
       - loki-data:/loki
+    # 컨테이너 로그(docker logs)가 디스크를 채우지 않도록 최대 100MB(20MB x 5개)로 제한
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     networks:
       - ttok-ttok-network
 
@@ -46,6 +58,12 @@ services:
       - --storage.path=/var/lib/alloy/data
     depends_on:
       - loki
+    # 컨테이너 로그(docker logs)가 디스크를 채우지 않도록 최대 100MB(20MB x 5개)로 제한
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     networks:
       - ttok-ttok-network
 
