@@ -121,3 +121,5 @@ jobs:
             docker compose pull app loki alloy
             # down, --remove-orphans는 쓰지 않는다 (네트워크가 지워지면 중앙 Prometheus 수집이 끊김)
             docker compose up -d --no-deps app loki alloy
+            # 새 이미지를 받으면 이전 latest 이미지는 태그 없는(dangling) 이미지로 남아 디스크를 차지하므로 정리
+            docker image prune -f
